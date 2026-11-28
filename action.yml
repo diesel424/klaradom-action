@@ -1,0 +1,79 @@
+name: 'KlaraDOM WCAG 2.1 AA & EAA Audit Gate'
+description: 'Run real-browser Chromium + axe-core WCAG 2.1 AA & EU EAA audits on every PR with pass/fail CI gates.'
+author: 'KlaraDOM'
+branding:
+  icon: 'shield'
+  color: 'green'
+inputs:
+  url:
+    description: 'Target preview or production URL to audit (e.g. https://yourstore.com)'
+    required: true
+  api-key:
+    description: 'KlaraDOM CI API key (kd_live_...)'
+    required: true
+  mode:
+    description: 'Scan mode: single (1 page) or site (multi-page sitemap crawl)'
+    required: false
+    default: 'single'
+  min-score:
+    description: 'Minimum WCAG 2.1 AA compliance score (0-100) required to pass'
+    required: false
+    default: '85'
+  fail-on:
+    description: 'Comma-separated axe-core severities that fail the PR gate (e.g. critical,serious)'
+    required: false
+    default: 'critical,serious'
+outputs:
+  score:
+    description: 'KlaraDOM WCAG 2.1 AA compliance score (0-100)'
+    value: ${{ steps.audit.outputs.score }}
+  report-url:
+    description: 'Full KlaraDOM interactive report URL'
+    value: ${{ steps.audit.outputs.report_url }}
+  passed:
+    description: 'Whether the CI gate passed (true or false)'
+    value: ${{ steps.audit.outputs.passed }}
+runs:
+  using: 'composite'
+  steps:
+    - id: audit
+      shell: bash
+      env:
+        KLARADOM_URL: ${{ inputs.url }}
+        KLARADOM_API_KEY: ${{ inputs.api-key }}
+        KLARADOM_MODE: ${{ inputs.mode }}
+        KLARADOM_MIN_SCORE: ${{ inputs.min-score }}
+        KLARADOM_FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        set -euo pipefail
+        PAYLOAD=$(node -e '
+          const failOn = (process.env.KLARADOM_FAIL_ON || "critical,serious")
+            .split(",").map(s => s.trim()).filter(Boolean);
+          const minScore = Number(process.env.KLARADOM_MIN_SCORE || "85");
+          console.log(JSON.stringify({
+            url: process.env.KLARADOM_URL,
+            mode: process.env.KLARADOM_MODE || "single",
+            minScore: Number.isFinite(minScore) ? minScore : 85,
+            failOn
+          }));
+        ')
+        RESPONSE=$(curl -fsS -X POST "https://klaradom.com/api/ci/audit" \
+          -H "Authorization: Bearer ${KLARADOM_API_KEY}" \
+          -H "Content-Type: application/json" \
+          -d "${PAYLOAD}")
+        echo "${RESPONSE}" | node -e '
+          const fs = require("fs");
+          const r = JSON.parse(fs.readFileSync(0, "utf8"));
+          if (r.prCommentMarkdown) {
+            console.log(r.prCommentMarkdown);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, r.prCommentMarkdown + "\n");
+            }
+          }
+          if (process.env.GITHUB_OUTPUT) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `score=${r.complianceScore ?? ""}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `report_url=${r.reportUrl ?? ""}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `passed=${Boolean(r.passed)}\n`);
+          }
+          process.exit(typeof r.exitCode === "number" ? r.exitCode : (r.passed ? 0 : 1));
+        '
